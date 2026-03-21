@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:file_selector/file_selector.dart' as fs;
@@ -13,6 +14,12 @@ import 'outline_view.dart';
 import 'password_dialog.dart';
 import 'search_view.dart';
 import 'thumbnails_view.dart';
+
+const _pdfUrlEnv = String.fromEnvironment('PDF_URL');
+const _preferRangeAccessEnv = bool.fromEnvironment('PREFER_RANGE_ACCESS', defaultValue: false);
+const _preferPageAvailabilityEnv = bool.fromEnvironment('PREFER_PAGE_AVAILABILITY', defaultValue: false);
+const _useProgressiveLoadingEnv = bool.fromEnvironment('USE_PROGRESSIVE_LOADING', defaultValue: true);
+const _autoJumpPagesEnv = String.fromEnvironment('AUTO_JUMP_PAGES');
 
 void main(List<String> args) {
   runApp(MyApp(fileOrUri: args.isNotEmpty ? args[0] : null));
@@ -56,6 +63,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
     duration: const Duration(milliseconds: 250),
     vsync: this,
   );
+  late final List<int> _autoJumpPages = _parseAutoJumpPages(_autoJumpPagesEnv);
+  bool _autoJumpExecuted = false;
 
   void _update() {
     if (mounted) {
@@ -67,6 +76,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    controller.addListener(_update);
     openInitialFile();
   }
 
@@ -79,6 +89,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
     showLeftPane.dispose();
     outline.dispose();
     documentRef.dispose();
+    controller.removeListener(_update);
     super.dispose();
   }
 
@@ -113,9 +124,15 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
                 if (!isMobileDevice) ...[
                   Expanded(child: Text(_fileName(documentRef?.key.sourceName) ?? 'No document loaded')),
                   SizedBox(width: 10),
-                  FilledButton(onPressed: () => openFile(), child: Text('Open File')),
+                  FilledButton(
+                    onPressed: () => openFile(useProgressiveLoading: _useProgressiveLoadingEnv),
+                    child: Text('Open File'),
+                  ),
                   SizedBox(width: 20),
-                  FilledButton(onPressed: () => openUri(), child: Text('Open URL')),
+                  FilledButton(
+                    onPressed: () => openUri(useProgressiveLoading: _useProgressiveLoadingEnv),
+                    child: Text('Open URL'),
+                  ),
                   Spacer(),
                 ],
                 IconButton(
@@ -155,6 +172,30 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
                       : () {
                           if (controller.isReady) controller.zoomDown();
                         },
+                ),
+                TextButton(
+                  onPressed: documentRef == null
+                      ? null
+                      : () {
+                          if (controller.isReady) controller.goToPage(pageNumber: 1);
+                        },
+                  child: const Text('P1'),
+                ),
+                TextButton(
+                  onPressed: documentRef == null
+                      ? null
+                      : () {
+                          if (controller.isReady) controller.goToPage(pageNumber: min(99, controller.pageCount));
+                        },
+                  child: const Text('P99'),
+                ),
+                TextButton(
+                  onPressed: documentRef == null
+                      ? null
+                      : () {
+                          if (controller.isReady) controller.goToPage(pageNumber: min(500, controller.pageCount));
+                        },
+                  child: const Text('P500'),
                 ),
                 IconButton(
                   visualDensity: visualDensity,
@@ -215,14 +256,14 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
                                     icon: const Icon(Icons.file_open),
                                     onPressed: () {
                                       showLeftPane.value = false;
-                                      openFile();
+                                      openFile(useProgressiveLoading: _useProgressiveLoadingEnv);
                                     },
                                   ),
                                   IconButton(
                                     icon: const Icon(Icons.http),
                                     onPressed: () {
                                       showLeftPane.value = false;
-                                      openUri();
+                                      openUri(useProgressiveLoading: _useProgressiveLoadingEnv);
                                     },
                                   ),
                                 ],
@@ -562,6 +603,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
                           outline.value = await document.loadOutline();
                           textSearcher.value = PdfTextSearcher(controller)..addListener(_update);
                           controller.requestFocus();
+                          unawaited(_runAutoJumpSequence(controller));
                           controller.document.events.listen((event) {
                             if (event is PdfDocumentMissingFontsEvent) {
                               Future.microtask(() async {
@@ -591,6 +633,20 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
                       ),
                     );
                   },
+                ),
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.72),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      child: Text(_viewerStatusText(), style: const TextStyle(color: Colors.white)),
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -701,29 +757,29 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
     return result ?? false;
   }
 
-  Future<void> openInitialFile({bool useProgressiveLoading = true}) async {
-    if (widget.fileOrUri != null) {
-      final fileOrUri = widget.fileOrUri!;
+  Future<void> openInitialFile({bool useProgressiveLoading = _useProgressiveLoadingEnv}) async {
+    final fileOrUri = widget.fileOrUri ?? (_pdfUrlEnv.isNotEmpty ? _pdfUrlEnv : null);
+    if (fileOrUri != null) {
       if (fileOrUri.startsWith('https://') || fileOrUri.startsWith('http://')) {
-        documentRef.value = PdfDocumentRefUri(
-          Uri.parse(fileOrUri),
-          passwordProvider: () => passwordDialog(context),
-          useProgressiveLoading: useProgressiveLoading,
-        );
-        return;
-      } else {
-        documentRef.value = PdfDocumentRefFile(
-          fileOrUri,
-          passwordProvider: () => passwordDialog(context),
+        documentRef.value = _buildUriDocumentRef(
+          uri: Uri.parse(fileOrUri),
           useProgressiveLoading: useProgressiveLoading,
         );
         return;
       }
+
+      documentRef.value = PdfDocumentRefFile(
+        fileOrUri,
+        passwordProvider: () => passwordDialog(context),
+        useProgressiveLoading: useProgressiveLoading,
+      );
+      return;
     }
+
     documentRef.value = PdfDocumentRefAsset('assets/hello.pdf', useProgressiveLoading: useProgressiveLoading);
   }
 
-  Future<void> openFile({bool useProgressiveLoading = true}) async {
+  Future<void> openFile({bool useProgressiveLoading = _useProgressiveLoadingEnv}) async {
     final file = await fs.openFile(
       acceptedTypeGroups: [
         fs.XTypeGroup(label: 'PDF files', extensions: <String>['pdf'], uniformTypeIdentifiers: ['com.adobe.pdf']),
@@ -747,12 +803,14 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
     }
   }
 
-  Future<void> openUri({bool useProgressiveLoading = true}) async {
+  Future<void> openUri({bool useProgressiveLoading = _useProgressiveLoadingEnv}) async {
     final result = await showDialog<String?>(
       context: context,
       builder: (context) {
         final controller = TextEditingController();
-        controller.text = 'https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf';
+        controller.text = _pdfUrlEnv.isNotEmpty
+            ? _pdfUrlEnv
+            : 'https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf';
         return AlertDialog(
           title: const Text('Open URL'),
           content: Column(
@@ -775,11 +833,64 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
     );
     if (result == null) return;
     final uri = Uri.parse(result);
-    documentRef.value = PdfDocumentRefUri(
+    documentRef.value = _buildUriDocumentRef(uri: uri, useProgressiveLoading: useProgressiveLoading);
+  }
+
+  PdfDocumentRefUri _buildUriDocumentRef({required Uri uri, required bool useProgressiveLoading}) {
+    if (_preferPageAvailabilityEnv) {
+      debugPrint(
+        'PREFER_PAGE_AVAILABILITY=true requested, but this branch does not expose '
+        'native page-availability loading yet. Falling back to preferRangeAccess=$_preferRangeAccessEnv.',
+      );
+    }
+    return PdfDocumentRefUri(
       uri,
       passwordProvider: () => passwordDialog(context),
       useProgressiveLoading: useProgressiveLoading,
+      preferRangeAccess: _preferRangeAccessEnv,
     );
+  }
+
+  String _viewerStatusText() {
+    if (!controller.isReady) {
+      return 'ready=false page=- zoom=-\n'
+          'range=$_preferRangeAccessEnv avail=$_preferPageAvailabilityEnv prog=$_useProgressiveLoadingEnv';
+    }
+    final currentPage = controller.pageNumber;
+    final pageCount = controller.pageCount;
+    final zoom = controller.currentZoom.toStringAsFixed(2);
+    return 'ready=true page=$currentPage/$pageCount zoom=${zoom}x\n'
+        'range=$_preferRangeAccessEnv avail=$_preferPageAvailabilityEnv prog=$_useProgressiveLoadingEnv';
+  }
+
+  Future<void> _runAutoJumpSequence(PdfViewerController viewerController) async {
+    if (_autoJumpExecuted || _autoJumpPages.isEmpty || !viewerController.isReady) {
+      return;
+    }
+    _autoJumpExecuted = true;
+    debugPrint('AUTO_JUMP_PAGES active: ${_autoJumpPages.join(",")}');
+
+    await Future.delayed(const Duration(milliseconds: 800));
+    for (final requestedPage in _autoJumpPages) {
+      final targetPage = requestedPage < 1
+          ? 1
+          : (requestedPage > viewerController.pageCount ? viewerController.pageCount : requestedPage);
+      debugPrint('AUTO_JUMP goToPage($targetPage) requested=$requestedPage');
+      await viewerController.goToPage(pageNumber: targetPage);
+      await Future.delayed(const Duration(seconds: 2));
+    }
+  }
+
+  static List<int> _parseAutoJumpPages(String raw) {
+    if (raw.trim().isEmpty) return const [];
+    final pages = <int>[];
+    for (final token in raw.split(',')) {
+      final parsed = int.tryParse(token.trim());
+      if (parsed != null && parsed > 0) {
+        pages.add(parsed);
+      }
+    }
+    return pages;
   }
 
   static String? _fileName(String? path) {
