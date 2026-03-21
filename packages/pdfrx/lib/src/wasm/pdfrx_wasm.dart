@@ -180,6 +180,7 @@ class PdfrxEntryFunctionsWasmImpl extends PdfrxEntryFunctions {
     PdfPasswordProvider? passwordProvider,
     bool firstAttemptByEmptyPassword = true,
     bool useProgressiveLoading = false,
+    bool preferPageAvailability = false,
     int? maxSizeToCacheOnMemory,
     void Function()? onDispose,
   }) async {
@@ -240,6 +241,7 @@ class PdfrxEntryFunctionsWasmImpl extends PdfrxEntryFunctions {
     bool useProgressiveLoading = false,
     PdfDownloadProgressCallback? progressCallback,
     bool preferRangeAccess = false,
+    bool preferPageAvailability = false,
     Map<String, String>? headers,
     bool withCredentials = false,
     Duration? timeout,

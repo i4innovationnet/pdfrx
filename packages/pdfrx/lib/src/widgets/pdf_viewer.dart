@@ -105,6 +105,8 @@ class PdfViewer extends StatefulWidget {
   /// - [params] is the parameters to customize the viewer.
   /// - [initialPageNumber] is the page number to show initially.
   /// - [preferRangeAccess] to prefer range access to download the PDF. The default is false. (Not supported on Web).
+  /// - [preferPageAvailability] enables native PDFium page-availability loading (best-effort).
+  ///   It primarily helps linearized PDFs served from range-capable origins and falls back automatically when unsupported.
   /// - [headers] is used to specify additional HTTP headers especially for authentication/authorization.
   /// - [withCredentials] is used to specify whether to include credentials in the request (Only supported on Web).
   /// - [timeout] is the timeout duration for loading the document. (Only supported on non-Web platforms).
@@ -118,6 +120,7 @@ class PdfViewer extends StatefulWidget {
     this.params = const PdfViewerParams(),
     this.initialPageNumber = 1,
     bool preferRangeAccess = false,
+    bool preferPageAvailability = false,
     Map<String, String>? headers,
     bool withCredentials = false,
     Duration? timeout,
@@ -127,6 +130,7 @@ class PdfViewer extends StatefulWidget {
          firstAttemptByEmptyPassword: firstAttemptByEmptyPassword,
          useProgressiveLoading: useProgressiveLoading,
          preferRangeAccess: preferRangeAccess,
+         preferPageAvailability: preferPageAvailability,
          headers: headers,
          withCredentials: withCredentials,
          timeout: timeout,
@@ -173,6 +177,8 @@ class PdfViewer extends StatefulWidget {
   /// - [controller] is the controller to control the viewer.
   /// - [params] is the parameters to customize the viewer.
   /// - [initialPageNumber] is the page number to show initially.
+  /// - [preferPageAvailability] enables native PDFium page-availability loading (best-effort).
+  ///   It primarily helps linearized PDFs served from range-capable origins and falls back automatically when unsupported.
   PdfViewer.custom({
     required int fileSize,
     required FutureOr<int> Function(Uint8List buffer, int position, int size) read,
@@ -180,6 +186,7 @@ class PdfViewer extends StatefulWidget {
     PdfPasswordProvider? passwordProvider,
     bool firstAttemptByEmptyPassword = true,
     bool useProgressiveLoading = true,
+    bool preferPageAvailability = false,
     super.key,
     this.controller,
     this.params = const PdfViewerParams(),
@@ -191,6 +198,7 @@ class PdfViewer extends StatefulWidget {
          passwordProvider: passwordProvider,
          firstAttemptByEmptyPassword: firstAttemptByEmptyPassword,
          useProgressiveLoading: useProgressiveLoading,
+         preferPageAvailability: preferPageAvailability,
        );
 
   /// [PdfDocumentRef] that represents the PDF document.

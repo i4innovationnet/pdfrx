@@ -58,6 +58,7 @@ class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
     PdfPasswordProvider? passwordProvider,
     bool firstAttemptByEmptyPassword = true,
     bool useProgressiveLoading = false,
+    bool preferPageAvailability = false,
     int? maxSizeToCacheOnMemory,
     void Function()? onDispose,
   }) => unimplemented();
@@ -89,6 +90,7 @@ class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
     bool useProgressiveLoading = false,
     PdfDownloadProgressCallback? progressCallback,
     bool preferRangeAccess = false,
+    bool preferPageAvailability = false,
     Map<String, String>? headers,
     bool withCredentials = false,
     Duration? timeout,

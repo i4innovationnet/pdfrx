@@ -324,10 +324,13 @@ class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
     PdfPasswordProvider? passwordProvider,
     bool firstAttemptByEmptyPassword = true,
     bool useProgressiveLoading = false,
+    bool preferPageAvailability = false,
     int? maxSizeToCacheOnMemory,
     void Function()? onDispose,
   }) async {
     await _init();
+    // TODO(i4innovationnet): Route this path through FPDF_AVAIL when preferPageAvailability is true.
+    // For now, keep the existing behavior as fallback.
 
     maxSizeToCacheOnMemory ??= 1024 * 1024; // the default is 1MB
 
@@ -400,6 +403,7 @@ class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
     bool useProgressiveLoading = false,
     PdfDownloadProgressCallback? progressCallback,
     bool preferRangeAccess = false,
+    bool preferPageAvailability = false,
     Map<String, String>? headers,
     bool withCredentials = false,
     Duration? timeout,
@@ -410,6 +414,7 @@ class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
     useProgressiveLoading: useProgressiveLoading,
     progressCallback: progressCallback,
     useRangeAccess: preferRangeAccess,
+    // TODO(i4innovationnet): Wire preferPageAvailability into native availability session.
     headers: headers,
     timeout: timeout,
     entryFunctions: this,

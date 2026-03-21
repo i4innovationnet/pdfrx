@@ -148,9 +148,12 @@ class PdfrxCoreGraphicsEntryFunctions implements PdfrxEntryFunctions {
     PdfPasswordProvider? passwordProvider,
     bool firstAttemptByEmptyPassword = true,
     bool useProgressiveLoading = false,
+    bool preferPageAvailability = false,
     int? maxSizeToCacheOnMemory,
     void Function()? onDispose,
   }) async {
+    // CoreGraphics backend currently falls back to full in-memory custom loading.
+    // preferPageAvailability is accepted for API compatibility and ignored.
     await init();
     final buffer = Uint8List(fileSize);
     final chunk = Uint8List(min(fileSize, 128 * 1024));
@@ -184,6 +187,7 @@ class PdfrxCoreGraphicsEntryFunctions implements PdfrxEntryFunctions {
     bool useProgressiveLoading = false,
     PdfDownloadProgressCallback? progressCallback,
     bool preferRangeAccess = false,
+    bool preferPageAvailability = false,
     Map<String, String>? headers,
     bool withCredentials = false,
     Duration? timeout,
@@ -194,6 +198,8 @@ class PdfrxCoreGraphicsEntryFunctions implements PdfrxEntryFunctions {
     useProgressiveLoading: useProgressiveLoading,
     progressCallback: progressCallback,
     useRangeAccess: preferRangeAccess,
+    // CoreGraphics backend currently ignores PDFium-specific page availability.
+    // Keep fallback behavior unchanged.
     headers: headers,
     timeout: timeout,
     entryFunctions: this,

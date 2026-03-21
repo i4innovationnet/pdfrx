@@ -152,6 +152,7 @@ class PdfDocumentRefUri extends PdfDocumentRef {
     this.firstAttemptByEmptyPassword = true,
     super.autoDispose = true,
     this.preferRangeAccess = false,
+    this.preferPageAvailability = false,
     this.headers,
     this.withCredentials = false,
     this.timeout,
@@ -168,6 +169,12 @@ class PdfDocumentRefUri extends PdfDocumentRef {
 
   /// Whether to prefer range access or not.
   final bool preferRangeAccess;
+
+  /// Whether to prefer page-availability loading on native PDFium backends.
+  ///
+  /// This is best-effort and primarily useful for linearized PDFs from range-capable HTTP origins.
+  /// Unsupported backends or documents fall back to the existing loader behavior.
+  final bool preferPageAvailability;
 
   /// Additional HTTP headers especially for authentication/authorization.
   final Map<String, String>? headers;
@@ -191,6 +198,7 @@ class PdfDocumentRefUri extends PdfDocumentRef {
       useProgressiveLoading: useProgressiveLoading,
       progressCallback: progressCallback,
       preferRangeAccess: preferRangeAccess,
+      preferPageAvailability: preferPageAvailability,
       headers: headers,
       withCredentials: withCredentials,
       timeout: timeout,
@@ -284,6 +292,7 @@ class PdfDocumentRefCustom extends PdfDocumentRef {
     this.maxSizeToCacheOnMemory,
     this.onDispose,
     this.useProgressiveLoading = true,
+    this.preferPageAvailability = false,
     PdfDocumentRefKey? key,
   }) : super(key: key ?? PdfDocumentRefKey(sourceName));
 
@@ -299,6 +308,12 @@ class PdfDocumentRefCustom extends PdfDocumentRef {
   /// Whether to use progressive loading or not.
   final bool useProgressiveLoading;
 
+  /// Whether to prefer page-availability loading on native PDFium backends.
+  ///
+  /// This is best-effort and primarily useful for linearized PDFs from range-capable HTTP origins.
+  /// Unsupported backends or documents fall back to the existing loader behavior.
+  final bool preferPageAvailability;
+
   @override
   Future<PdfDocument> loadDocument(PdfDocumentLoaderProgressCallback progressCallback) async {
     await pdfrxFlutterInitialize();
@@ -309,6 +324,7 @@ class PdfDocumentRefCustom extends PdfDocumentRef {
       passwordProvider: passwordProvider,
       firstAttemptByEmptyPassword: firstAttemptByEmptyPassword,
       useProgressiveLoading: useProgressiveLoading,
+      preferPageAvailability: preferPageAvailability,
       maxSizeToCacheOnMemory: maxSizeToCacheOnMemory,
       onDispose: onDispose,
     );

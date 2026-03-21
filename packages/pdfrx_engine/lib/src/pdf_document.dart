@@ -146,6 +146,10 @@ abstract class PdfDocument {
   /// If [useProgressiveLoading] is true, only the first page is loaded initially and the rest of the pages
   /// are loaded progressively when [PdfDocument.loadPagesProgressively] is called explicitly.
   ///
+  /// [preferPageAvailability] enables PDFium page-availability loading for native PDFium backends.
+  /// It is best-effort and primarily useful for linearized PDFs served from range-capable HTTP origins.
+  /// Unsupported backends or documents automatically fall back to the existing loader.
+  ///
   /// [sourceName] must be some ID, e.g., file name or URL, to identify the source of the PDF. If [sourceName] is not
   /// unique for each source, the viewer may not work correctly.
   static Future<PdfDocument> openCustom({
@@ -155,6 +159,7 @@ abstract class PdfDocument {
     PdfPasswordProvider? passwordProvider,
     bool firstAttemptByEmptyPassword = true,
     bool useProgressiveLoading = false,
+    bool preferPageAvailability = false,
     int? maxSizeToCacheOnMemory,
     void Function()? onDispose,
   }) => PdfrxEntryFunctions.instance.openCustom(
@@ -164,6 +169,7 @@ abstract class PdfDocument {
     passwordProvider: passwordProvider,
     firstAttemptByEmptyPassword: firstAttemptByEmptyPassword,
     useProgressiveLoading: useProgressiveLoading,
+    preferPageAvailability: preferPageAvailability,
     maxSizeToCacheOnMemory: maxSizeToCacheOnMemory,
     onDispose: onDispose,
   );
@@ -187,6 +193,10 @@ abstract class PdfDocument {
   /// [preferRangeAccess] to prefer range access to download the PDF. The default is false (Not supported on Web).
   /// It is not supported if pdfrx is running without libpdfrx (**typically on Dart only**).
   ///
+  /// [preferPageAvailability] enables PDFium page-availability loading for native PDFium backends.
+  /// It is best-effort and primarily useful for linearized PDFs served from range-capable HTTP origins.
+  /// Unsupported backends or documents automatically fall back to the existing loader.
+  ///
   /// [headers] is used to specify additional HTTP headers especially for authentication/authorization.
   ///
   /// [withCredentials] is used to specify whether to include credentials in the request (Only supported on Web).
@@ -199,6 +209,7 @@ abstract class PdfDocument {
     bool useProgressiveLoading = false,
     PdfDownloadProgressCallback? progressCallback,
     bool preferRangeAccess = false,
+    bool preferPageAvailability = false,
     Map<String, String>? headers,
     bool withCredentials = false,
     Duration? timeout,
@@ -209,6 +220,7 @@ abstract class PdfDocument {
     useProgressiveLoading: useProgressiveLoading,
     progressCallback: progressCallback,
     preferRangeAccess: preferRangeAccess,
+    preferPageAvailability: preferPageAvailability,
     headers: headers,
     withCredentials: withCredentials,
     timeout: timeout,

@@ -130,6 +130,7 @@ class PdfDocumentViewBuilder extends StatefulWidget {
     bool useProgressiveLoading = false,
     bool autoDispose = true,
     bool preferRangeAccess = false,
+    bool preferPageAvailability = false,
     Map<String, String>? headers,
     bool withCredentials = false,
   }) : documentRef = PdfDocumentRefUri(
@@ -139,6 +140,7 @@ class PdfDocumentViewBuilder extends StatefulWidget {
          useProgressiveLoading: useProgressiveLoading,
          autoDispose: autoDispose,
          preferRangeAccess: preferRangeAccess,
+         preferPageAvailability: preferPageAvailability,
          headers: headers,
          withCredentials: withCredentials,
        );

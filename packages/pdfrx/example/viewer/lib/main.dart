@@ -848,6 +848,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver, Single
       passwordProvider: () => passwordDialog(context),
       useProgressiveLoading: useProgressiveLoading,
       preferRangeAccess: _preferRangeAccessEnv,
+      preferPageAvailability: _preferPageAvailabilityEnv,
     );
   }
 
