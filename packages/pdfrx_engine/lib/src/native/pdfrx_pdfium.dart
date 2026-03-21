@@ -33,6 +33,7 @@ import '../pdfrx.dart';
 import '../pdfrx_entry_functions.dart';
 import '../utils/shuffle_in_place.dart';
 import 'native_utils.dart';
+import 'pdfium_data_avail_session.dart';
 import 'pdf_file_cache.dart';
 import 'pdfium.dart';
 import 'pdfium_file_access.dart';
@@ -329,8 +330,9 @@ class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
     void Function()? onDispose,
   }) async {
     await _init();
-    // TODO(i4innovationnet): Route this path through FPDF_AVAIL when preferPageAvailability is true.
-    // For now, keep the existing behavior as fallback.
+    if (preferPageAvailability) {
+      stderr.writeln('pdfrx: page-availability fallback -> custom sources use legacy loader in this milestone');
+    }
 
     maxSizeToCacheOnMemory ??= 1024 * 1024; // the default is 1MB
 
@@ -407,18 +409,85 @@ class PdfrxEntryFunctionsImpl implements PdfrxEntryFunctions {
     Map<String, String>? headers,
     bool withCredentials = false,
     Duration? timeout,
-  }) => pdfDocumentFromUri(
-    uri,
-    passwordProvider: passwordProvider,
-    firstAttemptByEmptyPassword: firstAttemptByEmptyPassword,
-    useProgressiveLoading: useProgressiveLoading,
-    progressCallback: progressCallback,
-    useRangeAccess: preferRangeAccess,
-    // TODO(i4innovationnet): Wire preferPageAvailability into native availability session.
-    headers: headers,
-    timeout: timeout,
-    entryFunctions: this,
-  );
+  }) async {
+    if (preferPageAvailability) {
+      final attempted = await _tryOpenUriWithPageAvailability(
+        uri,
+        passwordProvider: passwordProvider,
+        firstAttemptByEmptyPassword: firstAttemptByEmptyPassword,
+        useProgressiveLoading: useProgressiveLoading,
+        headers: headers,
+        timeout: timeout,
+      );
+      if (attempted != null) {
+        return attempted;
+      }
+    }
+
+    return await pdfDocumentFromUri(
+      uri,
+      passwordProvider: passwordProvider,
+      firstAttemptByEmptyPassword: firstAttemptByEmptyPassword,
+      useProgressiveLoading: useProgressiveLoading,
+      progressCallback: progressCallback,
+      useRangeAccess: preferRangeAccess,
+      headers: headers,
+      timeout: timeout,
+      entryFunctions: this,
+    );
+  }
+
+  Future<PdfDocument?> _tryOpenUriWithPageAvailability(
+    Uri uri, {
+    required PdfPasswordProvider? passwordProvider,
+    required bool firstAttemptByEmptyPassword,
+    required bool useProgressiveLoading,
+    required Map<String, String>? headers,
+    required Duration? timeout,
+  }) async {
+    final created = await PdfiumDataAvailSession.createForUri(uri, headers: headers, timeout: timeout);
+    final session = created.session;
+    if (session == null) {
+      stderr.writeln('pdfrx: page-availability fallback -> ${created.fallbackReason ?? 'unknown'}');
+      return null;
+    }
+
+    try {
+      for (var i = 0; ; i++) {
+        final String? password;
+        if (firstAttemptByEmptyPassword && i == 0) {
+          password = null;
+        } else {
+          password = await passwordProvider?.call();
+          if (password == null) {
+            throw const PdfPasswordException('No password supplied by PasswordProvider.');
+          }
+        }
+
+        final openResult = await session.openDocument(password: password);
+        if (openResult.documentAddress != 0) {
+          await session.ensureFormReady();
+          return await _PdfDocumentPdfium.fromPdfDocument(
+            pdfium_bindings.FPDF_DOCUMENT.fromAddress(openResult.documentAddress),
+            sourceName: 'uri%$uri',
+            // In page-availability mode, always start with lightweight metadata loading.
+            useProgressiveLoading: true,
+            disposeCallback: null,
+            dataAvailSession: session,
+          );
+        }
+
+        final error = openResult.errorCode;
+        if (Platform.isWindows || error == pdfium_bindings.FPDF_ERR_PASSWORD) {
+          continue;
+        }
+        throw PdfException('Failed to load PDF document ${_getPdfiumErrorString(error)}.', error);
+      }
+    } catch (e) {
+      await session.dispose();
+      rethrow;
+    }
+  }
 
   static Future<PdfDocument> _openByFunc(
     FutureOr<int> Function(String? password) openPdfDocument, {
@@ -574,6 +643,7 @@ extension _FpdfUtf8StringExt on String {
 
 class _PdfDocumentPdfium extends PdfDocument {
   final pdfium_bindings.FPDF_DOCUMENT document;
+  final PdfiumDataAvailSession? dataAvailSession;
   final void Function()? disposeCallback;
   final int securityHandlerRevision;
   final pdfium_bindings.FPDF_FORMHANDLE formHandle;
@@ -592,6 +662,7 @@ class _PdfDocumentPdfium extends PdfDocument {
   _PdfDocumentPdfium._(
     this.document, {
     required super.sourceName,
+    required this.dataAvailSession,
     required this.securityHandlerRevision,
     required this.permissions,
     required this.formHandle,
@@ -604,6 +675,7 @@ class _PdfDocumentPdfium extends PdfDocument {
     required String sourceName,
     required bool useProgressiveLoading,
     required void Function()? disposeCallback,
+    PdfiumDataAvailSession? dataAvailSession,
   }) async {
     if (doc == nullptr) {
       throw const PdfException('Failed to load PDF document.');
@@ -637,6 +709,7 @@ class _PdfDocumentPdfium extends PdfDocument {
       pdfDoc = _PdfDocumentPdfium._(
         doc,
         sourceName: sourceName,
+        dataAvailSession: dataAvailSession,
         securityHandlerRevision: result.securityHandlerRevision,
         permissions: result.securityHandlerRevision != -1
             ? PdfPermissions(result.permissions, result.securityHandlerRevision)
@@ -656,9 +729,17 @@ class _PdfDocumentPdfium extends PdfDocument {
       pdfDoc._notifyMissingFonts();
       return pdfDoc;
     } catch (e) {
+      await dataAvailSession?.dispose();
       pdfDoc?.dispose();
       rethrow;
     }
+  }
+
+  bool get usesPageAvailability => dataAvailSession != null;
+
+  Future<void> ensurePageReady(int zeroBasedPageIndex) async {
+    if (dataAvailSession == null) return;
+    await dataAvailSession!.ensurePageReady(zeroBasedPageIndex);
   }
 
   /// Notify missing fonts by sending [PdfDocumentMissingFontsEvent].
@@ -719,47 +800,42 @@ class _PdfDocumentPdfium extends PdfDocument {
     Duration? timeout,
   }) async {
     try {
-      final results = await BackgroundWorker.computeWithArena(
-        (arena, params) {
-          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.docAddress);
-          final pageCount = pdfium.FPDF_GetPageCount(doc);
-          final end = maxPageCountToLoadAdditionally == null
-              ? pageCount
-              : min(pageCount, params.pagesCountLoadedSoFar + params.maxPageCountToLoadAdditionally!);
-          final t = params.timeoutUs != null ? (Stopwatch()..start()) : null;
-          final pages = <({double width, double height, int rotation, double bbLeft, double bbBottom})>[];
-          for (var i = params.pagesCountLoadedSoFar; i < end; i++) {
-            final page = pdfium.FPDF_LoadPage(doc, i);
-            try {
-              final rect = arena<pdfium_bindings.FS_RECTF>();
-              pdfium.FPDF_GetPageBoundingBox(page, rect);
-              pages.add((
-                width: pdfium.FPDF_GetPageWidthF(page),
-                height: pdfium.FPDF_GetPageHeightF(page),
-                rotation: pdfium.FPDFPage_GetRotation(page),
-                bbLeft: rect.ref.left.toDouble(),
-                bbBottom: rect.ref.bottom.toDouble(),
-              ));
-            } finally {
-              pdfium.FPDF_ClosePage(page);
-            }
-            if (t != null && t.elapsedMicroseconds > params.timeoutUs!) {
-              break;
-            }
-          }
-          return (pages: pages, totalPageCount: pageCount);
-        },
-        (
-          docAddress: document.address,
-          pagesCountLoadedSoFar: pagesLoadedSoFar.length,
-          maxPageCountToLoadAdditionally: maxPageCountToLoadAdditionally,
-          timeoutUs: timeout?.inMicroseconds,
-        ),
-      );
+      final pageCount = await BackgroundWorker.compute((docAddress) {
+        final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(docAddress);
+        return pdfium.FPDF_GetPageCount(doc);
+      }, document.address);
+      final end = maxPageCountToLoadAdditionally == null
+          ? pageCount
+          : min(pageCount, pagesLoadedSoFar.length + maxPageCountToLoadAdditionally);
+      final t = timeout == null ? null : (Stopwatch()..start());
 
       final pages = [...pagesLoadedSoFar];
-      for (var i = 0; i < results.pages.length; i++) {
-        final pageData = results.pages[i];
+      var pageIndex = pagesLoadedSoFar.length;
+      while (pageIndex < end) {
+        if (t != null && t.elapsed > timeout!) {
+          break;
+        }
+        if (usesPageAvailability) {
+          await ensurePageReady(pageIndex);
+        }
+        final pageData = await BackgroundWorker.computeWithArena((arena, params) {
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.docAddress);
+          final page = pdfium.FPDF_LoadPage(doc, params.pageIndex);
+          try {
+            final rect = arena<pdfium_bindings.FS_RECTF>();
+            pdfium.FPDF_GetPageBoundingBox(page, rect);
+            return (
+              width: pdfium.FPDF_GetPageWidthF(page),
+              height: pdfium.FPDF_GetPageHeightF(page),
+              rotation: pdfium.FPDFPage_GetRotation(page),
+              bbLeft: rect.ref.left.toDouble(),
+              bbBottom: rect.ref.bottom.toDouble(),
+            );
+          } finally {
+            pdfium.FPDF_ClosePage(page);
+          }
+        }, (docAddress: document.address, pageIndex: pageIndex));
+
         pages.add(
           _PdfPagePdfium._(
             document: this,
@@ -772,11 +848,13 @@ class _PdfDocumentPdfium extends PdfDocument {
             isLoaded: true,
           ),
         );
+        pageIndex++;
       }
+
       final pageCountLoadedTotal = pages.length;
       if (pageCountLoadedTotal > 0) {
         final last = pages.last;
-        for (var i = pages.length; i < results.totalPageCount; i++) {
+        for (var i = pages.length; i < pageCount; i++) {
           pages.add(
             _PdfPagePdfium._(
               document: this,
@@ -800,7 +878,7 @@ class _PdfDocumentPdfium extends PdfDocument {
   @override
   Future<void> reloadPages({List<int>? pageNumbersToReload}) async {
     try {
-      final results = await BackgroundWorker.computeWithArena((arena, params) {
+      final pageNumbersToLoad = await BackgroundWorker.compute((params) {
         final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.docAddress);
         final pageCount = pdfium.FPDF_GetPageCount(doc);
         if (params.pageNumbersToReload != null) {
@@ -810,39 +888,44 @@ class _PdfDocumentPdfium extends PdfDocument {
             }
           }
         }
-
-        final pageNumbersToLoad = SplayTreeSet.from(params.pageNumbersToReload ?? []);
+        final pageNumbersToLoad = SplayTreeSet<int>.from(params.pageNumbersToReload ?? const <int>[]);
         pageNumbersToLoad.addAll(
           Iterable.generate(pageCount - params.currentPageCount, (index) => params.currentPageCount + index + 1),
         );
+        return pageNumbersToLoad.toList(growable: false);
+      }, (docAddress: document.address, pageNumbersToReload: pageNumbersToReload, currentPageCount: _pages.length));
 
-        final pages = <({int pageIndex, double width, double height, int rotation, double bbLeft, double bbBottom})>[];
-        for (final pageNumber in pageNumbersToLoad) {
-          final page = pdfium.FPDF_LoadPage(doc, pageNumber - 1);
+      final results = <({int pageIndex, double width, double height, int rotation, double bbLeft, double bbBottom})>[];
+      for (final pageNumber in pageNumbersToLoad) {
+        if (usesPageAvailability) {
+          await ensurePageReady(pageNumber - 1);
+        }
+        final pageData = await BackgroundWorker.computeWithArena((arena, params) {
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.docAddress);
+          final page = pdfium.FPDF_LoadPage(doc, params.pageIndex);
           try {
             final rect = arena<pdfium_bindings.FS_RECTF>();
             pdfium.FPDF_GetPageBoundingBox(page, rect);
-            pages.add((
-              pageIndex: pageNumber - 1,
+            return (
+              pageIndex: params.pageIndex,
               width: pdfium.FPDF_GetPageWidthF(page),
               height: pdfium.FPDF_GetPageHeightF(page),
               rotation: pdfium.FPDFPage_GetRotation(page),
               bbLeft: rect.ref.left.toDouble(),
               bbBottom: rect.ref.bottom.toDouble(),
-            ));
+            );
           } finally {
             pdfium.FPDF_ClosePage(page);
           }
-        }
-        return (pages: pages);
-      }, (docAddress: document.address, pageNumbersToReload: pageNumbersToReload, currentPageCount: _pages.length));
+        }, (docAddress: document.address, pageIndex: pageNumber - 1));
+        results.add(pageData);
+      }
 
       final newPages = [..._pages];
-      for (var i = 0; i < results.pages.length; i++) {
-        final pageData = results.pages[i];
+      for (final pageData in results) {
         final newPage = _PdfPagePdfium._(
           document: this,
-          pageNumber: i + 1,
+          pageNumber: pageData.pageIndex + 1,
           width: pageData.width,
           height: pageData.height,
           rotation: PdfPageRotation.values[pageData.rotation],
@@ -850,8 +933,8 @@ class _PdfDocumentPdfium extends PdfDocument {
           bbBottom: pageData.bbBottom,
           isLoaded: true,
         );
-        if (i < newPages.length) {
-          newPages[i] = newPage;
+        if (pageData.pageIndex < newPages.length) {
+          newPages[pageData.pageIndex] = newPage;
         } else {
           newPages.add(newPage);
         }
@@ -922,6 +1005,7 @@ class _PdfDocumentPdfium extends PdfDocument {
         pdfium.FPDF_CloseDocument(doc);
       }, (formHandle: formHandle.address, formInfo: formInfo.address, document: document.address));
 
+      await dataAvailSession?.dispose();
       disposeCallback?.call();
     }
   }
@@ -1177,6 +1261,7 @@ class _PdfPagePdfium extends PdfPage {
     const rgbaSize = 4;
     Pointer<Uint8> buffer = nullptr;
     try {
+      await document.ensurePageReady(pageNumber - 1);
       buffer = malloc<Uint8>(width * height * rgbaSize);
       final isSucceeded = await using((arena) async {
         final cancelFlag = arena<Bool>();
@@ -1298,6 +1383,7 @@ class _PdfPagePdfium extends PdfPage {
   @override
   Future<PdfPageRawText?> loadText() async {
     if (document.isDisposed || !isLoaded) return null;
+    await document.ensurePageReady(pageNumber - 1);
     return await BackgroundWorker.computeWithArena((arena, params) {
       final doubleSize = sizeOf<Double>();
       final rectBuffer = arena<Double>(4);
@@ -1331,6 +1417,7 @@ class _PdfPagePdfium extends PdfPage {
   @override
   Future<List<PdfLink>> loadLinks({bool compact = false, bool enableAutoLinkDetection = true}) async {
     if (document.isDisposed || !isLoaded) return [];
+    await document.ensurePageReady(pageNumber - 1);
     final links = await _loadAnnotLinks();
     if (enableAutoLinkDetection) {
       links.addAll(await _loadWebLinks());
@@ -1345,41 +1432,44 @@ class _PdfPagePdfium extends PdfPage {
 
   Future<List<PdfLink>> _loadWebLinks() async => document.isDisposed
       ? []
-      : await BackgroundWorker.computeWithArena((arena, params) {
-          pdfium_bindings.FPDF_PAGE page = nullptr;
-          pdfium_bindings.FPDF_TEXTPAGE textPage = nullptr;
-          pdfium_bindings.FPDF_PAGELINK linkPage = nullptr;
-          try {
-            final document = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
-            page = pdfium.FPDF_LoadPage(document, params.pageNumber - 1);
-            textPage = pdfium.FPDFText_LoadPage(page);
-            if (textPage == nullptr) return [];
-            linkPage = pdfium.FPDFLink_LoadWebLinks(textPage);
-            if (linkPage == nullptr) return [];
+      : await (() async {
+          await document.ensurePageReady(pageNumber - 1);
+          return await BackgroundWorker.computeWithArena((arena, params) {
+            pdfium_bindings.FPDF_PAGE page = nullptr;
+            pdfium_bindings.FPDF_TEXTPAGE textPage = nullptr;
+            pdfium_bindings.FPDF_PAGELINK linkPage = nullptr;
+            try {
+              final document = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+              page = pdfium.FPDF_LoadPage(document, params.pageNumber - 1);
+              textPage = pdfium.FPDFText_LoadPage(page);
+              if (textPage == nullptr) return <PdfLink>[];
+              linkPage = pdfium.FPDFLink_LoadWebLinks(textPage);
+              if (linkPage == nullptr) return <PdfLink>[];
 
-            final doubleSize = sizeOf<Double>();
-            final rectBuffer = arena<Double>(4);
-            return List.generate(pdfium.FPDFLink_CountWebLinks(linkPage), (index) {
-              final rects = List.generate(pdfium.FPDFLink_CountRects(linkPage, index), (rectIndex) {
-                pdfium.FPDFLink_GetRect(
-                  linkPage,
-                  index,
-                  rectIndex,
-                  rectBuffer,
-                  rectBuffer.offset(doubleSize),
-                  rectBuffer.offset(doubleSize * 2),
-                  rectBuffer.offset(doubleSize * 3),
-                );
-                return _rectFromLTRBBuffer(rectBuffer, params.bbLeft, params.bbBottom);
+              final doubleSize = sizeOf<Double>();
+              final rectBuffer = arena<Double>(4);
+              return List.generate(pdfium.FPDFLink_CountWebLinks(linkPage), (index) {
+                final rects = List.generate(pdfium.FPDFLink_CountRects(linkPage, index), (rectIndex) {
+                  pdfium.FPDFLink_GetRect(
+                    linkPage,
+                    index,
+                    rectIndex,
+                    rectBuffer,
+                    rectBuffer.offset(doubleSize),
+                    rectBuffer.offset(doubleSize * 2),
+                    rectBuffer.offset(doubleSize * 3),
+                  );
+                  return _rectFromLTRBBuffer(rectBuffer, params.bbLeft, params.bbBottom);
+                });
+                return PdfLink(rects, url: Uri.tryParse(_getLinkUrl(linkPage, index, arena)));
               });
-              return PdfLink(rects, url: Uri.tryParse(_getLinkUrl(linkPage, index, arena)));
-            });
-          } finally {
-            pdfium.FPDFLink_CloseWebLinks(linkPage);
-            pdfium.FPDFText_ClosePage(textPage);
-            pdfium.FPDF_ClosePage(page);
-          }
-        }, (document: document.document.address, pageNumber: pageNumber, bbLeft: bbLeft, bbBottom: bbBottom));
+            } finally {
+              pdfium.FPDFLink_CloseWebLinks(linkPage);
+              pdfium.FPDFText_ClosePage(textPage);
+              pdfium.FPDF_ClosePage(page);
+            }
+          }, (document: document.document.address, pageNumber: pageNumber, bbLeft: bbLeft, bbBottom: bbBottom));
+        })();
 
   static String _getLinkUrl(pdfium_bindings.FPDF_PAGELINK linkPage, int linkIndex, Arena arena) {
     final urlLength = pdfium.FPDFLink_GetURL(linkPage, linkIndex, nullptr, 0);
@@ -1424,42 +1514,45 @@ class _PdfPagePdfium extends PdfPage {
 
   Future<List<PdfLink>> _loadAnnotLinks() async => document.isDisposed
       ? []
-      : await BackgroundWorker.computeWithArena((arena, params) {
-          final document = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
-          final page = pdfium.FPDF_LoadPage(document, params.pageNumber - 1);
-          try {
-            final count = pdfium.FPDFPage_GetAnnotCount(page);
-            final rectf = arena<pdfium_bindings.FS_RECTF>();
-            final links = <PdfLink>[];
-            for (var i = 0; i < count; i++) {
-              final annot = pdfium.FPDFPage_GetAnnot(page, i);
-              pdfium.FPDFAnnot_GetRect(annot, rectf);
-              final r = rectf.ref;
-              final rect = PdfRect(
-                r.left,
-                r.top > r.bottom ? r.top : r.bottom,
-                r.right,
-                r.top > r.bottom ? r.bottom : r.top,
-              ).translate(-params.bbLeft, -params.bbBottom);
+      : await (() async {
+          await document.ensurePageReady(pageNumber - 1);
+          return await BackgroundWorker.computeWithArena((arena, params) {
+            final document = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.document);
+            final page = pdfium.FPDF_LoadPage(document, params.pageNumber - 1);
+            try {
+              final count = pdfium.FPDFPage_GetAnnotCount(page);
+              final rectf = arena<pdfium_bindings.FS_RECTF>();
+              final links = <PdfLink>[];
+              for (var i = 0; i < count; i++) {
+                final annot = pdfium.FPDFPage_GetAnnot(page, i);
+                pdfium.FPDFAnnot_GetRect(annot, rectf);
+                final r = rectf.ref;
+                final rect = PdfRect(
+                  r.left,
+                  r.top > r.bottom ? r.top : r.bottom,
+                  r.right,
+                  r.top > r.bottom ? r.bottom : r.top,
+                ).translate(-params.bbLeft, -params.bbBottom);
 
-              final annotation = _getAnnotationContent(annot, arena);
+                final annotation = _getAnnotationContent(annot, arena);
 
-              final dest = _processAnnotDest(annot, document, arena);
-              if (dest != nullptr) {
-                links.add(PdfLink([rect], dest: _pdfDestFromDest(dest, document, arena), annotation: annotation));
-              } else {
-                final uri = _processAnnotLink(annot, document, arena);
-                if (uri != null || annotation != null) {
-                  links.add(PdfLink([rect], url: uri, annotation: annotation));
+                final dest = _processAnnotDest(annot, document, arena);
+                if (dest != nullptr) {
+                  links.add(PdfLink([rect], dest: _pdfDestFromDest(dest, document, arena), annotation: annotation));
+                } else {
+                  final uri = _processAnnotLink(annot, document, arena);
+                  if (uri != null || annotation != null) {
+                    links.add(PdfLink([rect], url: uri, annotation: annotation));
+                  }
                 }
+                pdfium.FPDFPage_CloseAnnot(annot);
               }
-              pdfium.FPDFPage_CloseAnnot(annot);
+              return links;
+            } finally {
+              pdfium.FPDF_ClosePage(page);
             }
-            return links;
-          } finally {
-            pdfium.FPDF_ClosePage(page);
-          }
-        }, (document: document.document.address, pageNumber: pageNumber, bbLeft: bbLeft, bbBottom: bbBottom));
+          }, (document: document.document.address, pageNumber: pageNumber, bbLeft: bbLeft, bbBottom: bbBottom));
+        })();
 
   static pdfium_bindings.FPDF_DEST _processAnnotDest(
     pdfium_bindings.FPDF_ANNOTATION annot,
